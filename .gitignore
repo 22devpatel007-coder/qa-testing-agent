@@ -1,0 +1,12 @@
+node_modules/
+test-results/
+playwright-report/
+reports/
+blob-report/
+.env
+.env.local
+.env.*.local
+screenshots/
+*.log
+.DS_Store
+Thumbs.db
