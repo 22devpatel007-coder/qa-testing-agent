@@ -1,0 +1,12 @@
+{
+  "name": "todomvc-proof",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Real-website Playwright proof generated using qa-testing-agent against https://demo.playwright.dev/todomvc/",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0"
+  }
+}

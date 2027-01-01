@@ -1,0 +1,26 @@
+{
+  "name": "qa-testing-agent",
+  "version": "1.0.0",
+  "description": "Universal self-learning Playwright QA testing agent kit (AGENTS.md, SKILL.md, memory system, and deterministic guardrail scripts) for Copilot, Claude Code, Codex, and OpenCode.",
+  "main": "scripts/check-spec.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test:unit": "node --test tests/unit/*.test.js",
+    "guard:spec": "node scripts/check-spec.js",
+    "guard:env": "node scripts/env-guard.js",
+    "guard:diff": "node scripts/check-diff.js",
+    "plan": "node scripts/plan-state.js",
+    "memory": "node scripts/memory-check.js"
+  },
+  "keywords": [
+    "playwright",
+    "qa",
+    "testing-agent",
+    "agents-md",
+    "skill-md",
+    "self-learning"
+  ],
+  "license": "MIT"
+}
