@@ -24,8 +24,8 @@ Plain-English feature prompt
 2. Draft Test Plan        → Positive, negative, & edge cases with {{PLACEHOLDERS}}
           │
           ▼
-3. Confirm Loop ◄─────────┐ Shows versioned plan + diff. Supports edits, undo, cancel.
-   (Human-in-the-Loop)    │ ONLY launches browser after explicit: test / go / run / yes / approve
+3. Gate #1 Confirm ◄──────┐ Shows versioned plan + diff. Supports edits, undo, cancel.
+   (Before Testing)       │ ONLY launches browser after explicit: test / go / run / yes / approve
                           └─┘
           │
           ▼
@@ -36,10 +36,17 @@ Plain-English feature prompt
 5. Test Notes             → Writes test-notes/<site>/<feature>.md with traceability table
           │
           ▼
-6. Generate Test Code     → Writes repo-aware POM + .spec.js/.ts (NO CI/CD files)
+6. Gate #2 Confirm ◄──────┐ Shows Test Notes (results, bugs, locators, API errors).
+   (Before Writing Code)  │ • Feedback   → re-test / update notes & loop back here
+                          │ • notes-only → stop without generating code
+                          │ • write / generate / yes / approve → LOCK & write code!
+                          └─┘
           │
           ▼
-7. Verify & Self-Learn    → Runs check-spec.js, Playwright, bug-safe check-diff.js,
+7. Generate Test Code     → Writes repo-aware POM + .spec.js/.ts (NO CI/CD files)
+          │
+          ▼
+8. Verify & Self-Learn    → Runs check-spec.js, Playwright, bug-safe check-diff.js,
                             and proposes 1–3 lessons saved ONLY after you reply "save"
 ```
 
@@ -110,6 +117,9 @@ node scripts/check-spec.js <path-to-spec-or-pom>
 node scripts/env-guard.js --url https://dev.example.com --env dev --mode write
 node scripts/check-diff.js --before old.spec.js --after new.spec.js
 node scripts/plan-state.js classify "yes, but remove step 2"
+node scripts/plan-state.js classify-notes "write"
+node scripts/plan-state.js can-launch plan.json
+node scripts/plan-state.js can-write-code plan.json
 node scripts/memory-check.js validate
 ```
 
