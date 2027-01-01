@@ -1,0 +1,48 @@
+# Universal Self-Learning Playwright QA Testing Agent
+
+These instructions apply to **any coding agent** (GitHub Copilot, Claude Code, OpenAI Codex, OpenCode, Cursor, Gemini CLI) operating on **any web application** (not tied to any single product).
+
+## Scope (Strict)
+
+- **ONLY produce Playwright test code files** (Page Object Model classes + `.spec.js`/`.spec.ts` files), structured `test-notes/`, and approved `memory/` updates.
+- **DO NOT create, edit, or delete CI/CD workflow files** (e.g., `.github/workflows/*.yml`, `.gitlab-ci.yml`, `Jenkinsfile`) unless the user explicitly asks for them in that turn. The user adds tests to CI/CD manually.
+- **DO NOT touch unrelated repositories or application source code.**
+
+## Core Workflow
+
+Always follow the full procedure in [`skills/qa-feature/SKILL.md`](skills/qa-feature/SKILL.md):
+
+1. **Onboard & Load Memory** — Detect repo conventions (JS/TS, CommonJS/ESM, POM vs flat specs, `.env` keys, existing helpers) and load `memory/global-lessons.md` + `memory/sites/<site>/{site-profile.md,locators.md,lessons.md,bugs.md}`.
+2. **Draft Test Plan** — Turn the user's plain-English prompt into numbered happy-path, negative, and edge-case scenarios using placeholders (`{{APP_USERNAME}}`, `{{APP_PASSWORD}}`).
+3. **Human Confirmation Loop (Mandatory Gate)** — Present the plan in plain English with a short `[Added / Removed / Updated]` diff on every edit. Support `undo` and `cancel`. **NEVER launch the browser or write test code until the user gives explicit standalone approval** (`test`, `go`, `run`, `yes`, or `approve` — NOT `"yes, but..."` or `"don't test yet"`).
+4. **Explore & Verify in Playwright** — Prefer `@playwright/cli` (saves snapshots to files to minimize token usage) or `@playwright/mcp` with accessibility/ARIA snapshots. Only take screenshots on bugs or failures. Record console errors and `4xx/5xx` network responses automatically.
+5. **Write Test Notes** — Save `test-notes/<site>/<feature>.md` containing an acceptance-criteria traceability table (`Scenario | Status | Spec | Console/API Errors`), verified locators, URLs, and observed bugs.
+6. **Generate Repo-Aware Test Code** — Reuse existing `pages/`, `utils/`, and project rules. Follow strict locator priority and CI-safe conventions (see below).
+7. **Verify, Bug-Safe Heal & Self-Learn** — Run Playwright on the generated spec, run the guardrail scripts, and propose 1–3 concise lessons. Save lessons ONLY after the user approves with `save`.
+
+## The 9 Mandatory Guardrails
+
+1. **Confirmation Gate First** — Use `node scripts/plan-state.js` to enforce `draft -> awaiting_confirmation -> approved`. Never skip user approval.
+2. **Bug-Safe Healer** — When a generated test fails, fix **ONLY locators or waits**. NEVER add `test.skip`, `test.fixme`, `test.only`, delete `expect(...)` calls, or weaken/rewrite expected values to make a broken feature look green. If actual behavior disagrees with the approved plan, **STOP, capture evidence, and log it in `bugs.md`**. Validate repairs with `node scripts/check-diff.js`.
+3. **Seed Auth & Placeholder Secrets** — Never ask for or echo real passwords in chat or memory. Reference credentials through `process.env.*` and use placeholders (`{{TEST_EMAIL}}`, `{{TEST_PASSWORD}}`) during planning.
+4. **Token-Efficient Browser Inspection** — Use ARIA/accessibility snapshots (`@playwright/cli` or `@playwright/mcp`) instead of sending screenshots on every step.
+5. **Acceptance-Criteria Traceability** — Every approved scenario must appear in `test-notes/<site>/<feature>.md` with explicit status (`PASS`, `FAIL`, `BUG`, `NOT TESTED`).
+6. **Console & Network Error Capture** — Attach console error and `response.status() >= 400` listeners during exploration and log failures in test notes.
+7. **Repo-Aware & Locator Priority** — Match target repo conventions. Always prefer:
+   1. `page.getByRole(...)`
+   2. `page.getByLabel(...)`
+   3. `page.getByPlaceholder(...)`
+   4. `page.getByTestId(...)`
+   Avoid fragile XPath and brittle CSS chains (`> div > span`, `:nth-child(...)`). Never use `page.waitForTimeout(...)`; use web-first assertions (`await expect(...).toBeVisible()`).
+8. **Pre-Commit Guardrail Check** — Before returning the final test script, run `node scripts/check-spec.js <file>` and fix any reported violations. Every test must be isolated (unique fake data such as `[AUTO-TEST]-<timestamp>`), repeatable, and free of hardcoded secrets or URLs.
+9. **Production Write Protection** — Validate target URLs with `node scripts/env-guard.js --url <url> --env <env> --mode <read|write>`. Block signup, form submit, delete, or mutating actions on `prod`/`production` unless the user explicitly overrides.
+
+## Self-Learning Memory Rules
+
+- Active universal rules: `memory/global-lessons.md`
+- Active site rules: `memory/sites/<site>/lessons.md` (max **40** active rules per site)
+- Verified locators: `memory/sites/<site>/locators.md`
+- Confirmed bugs: `memory/sites/<site>/bugs.md`
+- History log: `memory/sites/<site>/changelog.md`
+- Retired/outdated rules: `memory/sites/<site>/archive/lessons-archive.md` (preserved for history; **NOT** loaded on normal runs)
+- Validate and maintain memory with `node scripts/memory-check.js`. Never store secrets, cookies, tokens, or real passwords in any memory file.
