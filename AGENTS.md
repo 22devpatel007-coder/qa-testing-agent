@@ -8,21 +8,24 @@ These instructions apply to **any coding agent** (GitHub Copilot, Claude Code, O
 - **DO NOT create, edit, or delete CI/CD workflow files** (e.g., `.github/workflows/*.yml`, `.gitlab-ci.yml`, `Jenkinsfile`) unless the user explicitly asks for them in that turn. The user adds tests to CI/CD manually.
 - **DO NOT touch unrelated repositories or application source code.**
 
-## Core Workflow
+## Core Workflow (2 Human Confirmation Gates)
 
 Always follow the full procedure in [`skills/qa-feature/SKILL.md`](skills/qa-feature/SKILL.md):
 
 1. **Onboard & Load Memory** — Detect repo conventions (JS/TS, CommonJS/ESM, POM vs flat specs, `.env` keys, existing helpers) and load `memory/global-lessons.md` + `memory/sites/<site>/{site-profile.md,locators.md,lessons.md,bugs.md}`.
 2. **Draft Test Plan** — Turn the user's plain-English prompt into numbered happy-path, negative, and edge-case scenarios using placeholders (`{{APP_USERNAME}}`, `{{APP_PASSWORD}}`).
-3. **Human Confirmation Loop (Mandatory Gate)** — Present the plan in plain English with a short `[Added / Removed / Updated]` diff on every edit. Support `undo` and `cancel`. **NEVER launch the browser or write test code until the user gives explicit standalone approval** (`test`, `go`, `run`, `yes`, or `approve` — NOT `"yes, but..."` or `"don't test yet"`).
+3. **Gate #1: Confirm Test Plan (Mandatory)** — Present the plan in plain English with a short `[Added / Removed / Updated]` diff on every edit. Support `undo` and `cancel`. **NEVER launch the browser until the user gives explicit standalone approval** (`test`, `go`, `run`, `yes`, or `approve` — NOT `"yes, but..."` or `"don't test yet"`).
 4. **Explore & Verify in Playwright** — Prefer `@playwright/cli` (saves snapshots to files to minimize token usage) or `@playwright/mcp` with accessibility/ARIA snapshots. Only take screenshots on bugs or failures. Record console errors and `4xx/5xx` network responses automatically.
 5. **Write Test Notes** — Save `test-notes/<site>/<feature>.md` containing an acceptance-criteria traceability table (`Scenario | Status | Spec | Console/API Errors`), verified locators, URLs, and observed bugs.
-6. **Generate Repo-Aware Test Code** — Reuse existing `pages/`, `utils/`, and project rules. Follow strict locator priority and CI-safe conventions (see below).
-7. **Verify, Bug-Safe Heal & Self-Learn** — Run Playwright on the generated spec, run the guardrail scripts, and propose 1–3 concise lessons. Save lessons ONLY after the user approves with `save`.
+6. **Gate #2: Confirm Test Notes Before Writing Code (Mandatory)** — Show the Test Notes summary (results, bugs, console/API errors, verified locators) and wait for explicit approval (`write`, `generate`, `code`, `yes`, `approve`, `go`). If the user gives feedback, re-test / update the notes and return to Gate #2. If the user replies `notes-only` / `done` / `cancel`, stop without writing test code.
+7. **Generate Repo-Aware Test Code** — After Gate #2 approval only, reuse existing `pages/`, `utils/`, and project rules. Follow strict locator priority and CI-safe conventions (see below).
+8. **Verify, Bug-Safe Heal & Self-Learn** — Run Playwright on the generated spec, run the guardrail scripts, and propose 1–3 concise lessons. Save lessons ONLY after the user approves with `save`.
 
 ## The 9 Mandatory Guardrails
 
-1. **Confirmation Gate First** — Use `node scripts/plan-state.js` to enforce `draft -> awaiting_confirmation -> approved`. Never skip user approval.
+1. **Two-Gate Human Confirmation** — Use `node scripts/plan-state.js` to enforce BOTH gates:
+   - Gate #1 (`can-launch`): `awaiting_confirmation -> approved` before opening Playwright.
+   - Gate #2 (`can-write-code`): `notes_ready -> notes_approved` before writing `.spec` / POM files.
 2. **Bug-Safe Healer** — When a generated test fails, fix **ONLY locators or waits**. NEVER add `test.skip`, `test.fixme`, `test.only`, delete `expect(...)` calls, or weaken/rewrite expected values to make a broken feature look green. If actual behavior disagrees with the approved plan, **STOP, capture evidence, and log it in `bugs.md`**. Validate repairs with `node scripts/check-diff.js`.
 3. **Seed Auth & Placeholder Secrets** — Never ask for or echo real passwords in chat or memory. Reference credentials through `process.env.*` and use placeholders (`{{TEST_EMAIL}}`, `{{TEST_PASSWORD}}`) during planning.
 4. **Token-Efficient Browser Inspection** — Use ARIA/accessibility snapshots (`@playwright/cli` or `@playwright/mcp`) instead of sending screenshots on every step.

@@ -2,7 +2,16 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createPlan, applyUserReply, canLaunchBrowser, classifyReply } = require('../../scripts/plan-state');
+const {
+  createPlan,
+  applyUserReply,
+  recordNotesReady,
+  applyNotesReply,
+  canLaunchBrowser,
+  canWriteCode,
+  classifyReply,
+  classifyNotesReply,
+} = require('../../scripts/plan-state');
 const { checkHealerEdit } = require('../../scripts/check-diff');
 
 test('Unit 4 (positive): confirmation loop iterates, undoes, and approves cleanly', () => {
@@ -14,6 +23,7 @@ test('Unit 4 (positive): confirmation loop iterates, undoes, and approves cleanl
   });
   assert.equal(plan.status, 'awaiting_confirmation');
   assert.equal(canLaunchBrowser(plan), false);
+  assert.equal(canWriteCode(plan), false);
 
   const r1 = applyUserReply(plan, 'add empty input check', ['Add a todo item', 'Mark todo complete', 'Submit empty input']);
   assert.equal(r1.ok, true);
@@ -30,6 +40,59 @@ test('Unit 4 (positive): confirmation loop iterates, undoes, and approves cleanl
   assert.equal(approved.ok, true);
   assert.equal(approved.plan.status, 'approved');
   assert.equal(canLaunchBrowser(approved.plan), true);
+  assert.equal(canWriteCode(approved.plan), false);
+});
+
+test('Unit 4 (positive): Gate #2 pauses after Test Notes, supports re-test loop, then unlocks code generation', () => {
+  const plan = applyUserReply(
+    createPlan({ feature: 'Lead form', site: 'app', steps: ['Submit valid lead'] }),
+    'test'
+  ).plan;
+
+  const notes1 = recordNotesReady(plan, 'test-notes/app/lead-form.md');
+  assert.equal(notes1.ok, true);
+  assert.equal(notes1.plan.status, 'notes_ready');
+  assert.equal(notes1.plan.notesVersion, 1);
+  assert.equal(canWriteCode(notes1.plan), false);
+
+  // Feedback sends it back to testing/notes instead of writing code
+  const retest = applyNotesReply(notes1.plan, 're-test with 100-char name');
+  assert.equal(retest.ok, true);
+  assert.equal(retest.action, 'retest-requested');
+  assert.equal(retest.plan.status, 'approved');
+  assert.equal(canWriteCode(retest.plan), false);
+
+  const notes2 = recordNotesReady(retest.plan, 'test-notes/app/lead-form.md');
+  assert.equal(notes2.ok, true);
+  assert.equal(notes2.plan.notesVersion, 2);
+
+  const writeApproved = applyNotesReply(notes2.plan, 'write');
+  assert.equal(writeApproved.ok, true);
+  assert.equal(writeApproved.plan.status, 'notes_approved');
+  assert.equal(canWriteCode(writeApproved.plan), true);
+});
+
+test('Unit 4 (negative): Gate #2 blocks ambiguous replies, premature notes, and notes-only exits cleanly', () => {
+  assert.equal(classifyNotesReply('yes, but skip S3').intent, 'revise-notes');
+  assert.equal(classifyNotesReply("don't write code yet").intent, 'revise-notes');
+  assert.equal(classifyNotesReply('generate!').intent, 'approve-write');
+  assert.equal(classifyNotesReply('notes-only').intent, 'notes-only');
+
+  const draft = createPlan({ feature: 'Auth', site: 'app', steps: ['Login'] });
+  assert.equal(recordNotesReady(draft, 'test-notes/app/auth.md').ok, false);
+  assert.equal(applyNotesReply(draft, 'write').ok, false);
+
+  const approved = applyUserReply(draft, 'go').plan;
+  assert.equal(recordNotesReady(approved, '   ').ok, false);
+  const notesReady = recordNotesReady(approved, 'test-notes/app/auth.md').plan;
+  assert.equal(applyNotesReply(notesReady, '').ok, false);
+
+  const notesOnly = applyNotesReply(notesReady, 'notes-only');
+  assert.equal(notesOnly.ok, true);
+  assert.equal(notesOnly.plan.status, 'notes_only');
+  assert.equal(canWriteCode(notesOnly.plan), false);
+  assert.equal(applyNotesReply(notesOnly.plan, 'write').ok, false);
+  assert.equal(applyUserReply(notesOnly.plan, 'test').ok, false);
 });
 
 test('Unit 4 (negative): ambiguous replies never trigger approval; locked/cancelled cannot mutate', () => {

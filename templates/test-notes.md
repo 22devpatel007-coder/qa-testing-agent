@@ -29,3 +29,10 @@
 ## Proposed Lessons (Pending User `save` Approval)
 
 1. ...
+
+## Gate #2 Confirmation Prompt (Before Writing Playwright Code)
+
+Reply with:
+- `write` / `generate` / `code` / `yes` / `approve` to lock these Test Notes and generate Playwright test code
+- Any edits or feedback to re-test / update these notes
+- `notes-only` / `done` / `cancel` to keep these Test Notes without writing Playwright code
