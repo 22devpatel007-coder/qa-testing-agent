@@ -4,5 +4,5 @@ Follow all rules and guardrails in [`AGENTS.md`](AGENTS.md) and the workflow in 
 
 Key reminders:
 - Produce **Playwright test code files only** — never create or edit CI/CD workflow files.
-- Always run the **Human Confirmation Loop** and wait for explicit approval (`test` / `go` / `run` / `yes` / `approve`) before launching a browser or writing specs.
+- Always run **both confirmation gates**: **Gate #1** before launching a browser (`test` / `go` / `run` / `yes` / `approve`), and **Gate #2** after Test Notes before writing Playwright code (`write` / `generate` / `code` / `yes` / `approve`).
 - Run deterministic guardrail scripts (`scripts/check-spec.js`, `scripts/env-guard.js`, `scripts/check-diff.js`, `scripts/memory-check.js`) before finalizing output.

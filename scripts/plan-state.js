@@ -5,17 +5,32 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const APPROVAL_WORDS = new Set(['test', 'go', 'run', 'yes', 'approve', 'approved', 'start', 'lgtm']);
+const WRITE_APPROVAL_WORDS = new Set(['write', 'generate', 'code', 'yes', 'approve', 'approved', 'go', 'lgtm']);
+const NOTES_ONLY_WORDS = new Set(['notes-only', 'notes only', 'done', 'stop', 'cancel', 'abort', 'exit']);
 const UNDO_WORDS = new Set(['undo', 'revert', 'back']);
 const CANCEL_WORDS = new Set(['cancel', 'abort', 'stop', 'exit']);
 
+function normalizeReply(rawReply) {
+  return String(rawReply || '').trim().toLowerCase().replace(/[.!]+$/g, '').trim();
+}
+
 function classifyReply(rawReply) {
-  const cleaned = String(rawReply || '').trim().toLowerCase().replace(/[.!]+$/g, '').trim();
+  const cleaned = normalizeReply(rawReply);
   if (!cleaned) return { intent: 'empty' };
   if (CANCEL_WORDS.has(cleaned)) return { intent: 'cancel' };
   if (UNDO_WORDS.has(cleaned)) return { intent: 'undo' };
   if (APPROVAL_WORDS.has(cleaned)) return { intent: 'approve' };
   // Guard against ambiguous replies like "yes, but change step 2" or "don't test yet"
   return { intent: 'revise', feedback: String(rawReply).trim() };
+}
+
+function classifyNotesReply(rawReply) {
+  const cleaned = normalizeReply(rawReply);
+  if (!cleaned) return { intent: 'empty' };
+  if (NOTES_ONLY_WORDS.has(cleaned)) return { intent: 'notes-only' };
+  if (WRITE_APPROVAL_WORDS.has(cleaned)) return { intent: 'approve-write' };
+  // Guard against ambiguous replies like "yes, but skip S3" or "don't write code yet"
+  return { intent: 'revise-notes', feedback: String(rawReply).trim() };
 }
 
 function diffSteps(prevSteps = [], nextSteps = []) {
@@ -51,6 +66,8 @@ function createPlan({ feature, site, steps = [], env = 'dev' } = {}) {
     steps: cleanSteps,
     history: [],
     lastDiff: { added: cleanSteps, removed: [] },
+    notesPath: null,
+    notesVersion: 0,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -59,11 +76,11 @@ function applyUserReply(plan, reply, newSteps = null) {
   if (!plan || !plan.status) {
     throw new Error('Invalid plan object.');
   }
-  if (plan.status === 'approved') {
-    return { ok: false, action: 'locked', plan, message: 'Plan is already approved and locked. Create a new plan to change it.' };
+  if (plan.status === 'approved' || plan.status === 'notes_ready' || plan.status === 'notes_approved') {
+    return { ok: false, action: 'locked', plan, message: `Plan is already locked (status: "${plan.status}"). Create a new plan to change it.` };
   }
-  if (plan.status === 'cancelled') {
-    return { ok: false, action: 'cancelled', plan, message: 'Plan was cancelled. Create a new plan to start again.' };
+  if (plan.status === 'cancelled' || plan.status === 'notes_only') {
+    return { ok: false, action: 'cancelled', plan, message: `Plan is closed (status: "${plan.status}"). Create a new plan to start again.` };
   }
 
   const decision = classifyReply(reply);
@@ -79,7 +96,7 @@ function applyUserReply(plan, reply, newSteps = null) {
       approvedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    return { ok: true, action: 'approved', plan: next, message: `Locked plan v${next.version}. Ready to launch Playwright.` };
+    return { ok: true, action: 'approved', plan: next, message: `Gate #1 approved — locked plan v${next.version}. Ready to launch Playwright.` };
   }
 
   if (decision.intent === 'cancel') {
@@ -110,7 +127,6 @@ function applyUserReply(plan, reply, newSteps = null) {
     return { ok: true, action: 'undone', plan: next, message: `Reverted to plan v${next.version}. [${formatDiffSummary(diff)}]` };
   }
 
-  // Revise
   if (!Array.isArray(newSteps) || newSteps.filter((s) => String(s || '').trim()).length === 0) {
     return {
       ok: true,
@@ -136,34 +152,152 @@ function applyUserReply(plan, reply, newSteps = null) {
   return { ok: true, action: 'revised', plan: next, message: `Updated plan to v${next.version}. [${formatDiffSummary(diff)}]` };
 }
 
+function recordNotesReady(plan, notesPath) {
+  if (!plan || plan.status !== 'approved') {
+    return {
+      ok: false,
+      action: 'invalid-state',
+      plan,
+      message: `Cannot mark test notes ready from status "${plan ? plan.status : 'missing'}". Plan must be "approved" first.`,
+    };
+  }
+  const cleanNotesPath = String(notesPath || '').trim();
+  if (!cleanNotesPath) {
+    return { ok: false, action: 'missing-notes-path', plan, message: 'notesPath is required.' };
+  }
+  const next = {
+    ...plan,
+    status: 'notes_ready',
+    notesPath: cleanNotesPath,
+    notesVersion: (plan.notesVersion || 0) + 1,
+    notesReadyAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  return {
+    ok: true,
+    action: 'notes-ready',
+    plan: next,
+    message: `Test notes v${next.notesVersion} saved at ${cleanNotesPath}. Waiting at Gate #2 for user approval before writing Playwright code.`,
+  };
+}
+
+function applyNotesReply(plan, reply) {
+  if (!plan || plan.status !== 'notes_ready') {
+    return {
+      ok: false,
+      action: 'invalid-state',
+      plan,
+      message: `Gate #2 requires status "notes_ready" (current: "${plan ? plan.status : 'missing'}").`,
+    };
+  }
+
+  const decision = classifyNotesReply(reply);
+
+  if (decision.intent === 'empty') {
+    return {
+      ok: false,
+      action: 'empty',
+      plan,
+      message: 'Empty reply. Reply with "write" / "generate" to create test code, feedback to re-test/revise notes, or "notes-only" to stop.',
+    };
+  }
+
+  if (decision.intent === 'approve-write') {
+    const next = {
+      ...plan,
+      status: 'notes_approved',
+      notesApprovedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    return {
+      ok: true,
+      action: 'notes-approved',
+      plan: next,
+      message: `Gate #2 approved — test notes v${next.notesVersion} locked. Ready to write Playwright test code.`,
+    };
+  }
+
+  if (decision.intent === 'notes-only') {
+    const next = {
+      ...plan,
+      status: 'notes_only',
+      updatedAt: new Date().toISOString(),
+    };
+    return {
+      ok: true,
+      action: 'notes-only',
+      plan: next,
+      message: 'Stopped with Test Notes only. No Playwright test code will be written.',
+    };
+  }
+
+  // Revise / re-test loops back to "approved" so Playwright can re-run and refresh notes before returning to Gate #2
+  const next = {
+    ...plan,
+    status: 'approved',
+    lastNotesFeedback: decision.feedback,
+    updatedAt: new Date().toISOString(),
+  };
+  return {
+    ok: true,
+    action: 'retest-requested',
+    plan: next,
+    feedback: decision.feedback,
+    message: 'Feedback received at Gate #2. Re-test / update Test Notes, then return to Gate #2 for approval before writing code.',
+  };
+}
+
 function canLaunchBrowser(plan) {
   return Boolean(plan && plan.status === 'approved' && Array.isArray(plan.steps) && plan.steps.length > 0);
+}
+
+function canWriteCode(plan) {
+  return Boolean(plan && plan.status === 'notes_approved' && plan.notesPath);
+}
+
+function readPlanFile(argPath) {
+  const filePath = path.resolve(argPath || '');
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Plan file not found: ${argPath}`);
+  }
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
-  if (cmd === 'classify') {
-    const res = classifyReply(args.slice(1).join(' '));
-    console.log(JSON.stringify(res));
-    return;
-  }
-
-  if (cmd === 'can-launch') {
-    const filePath = path.resolve(args[1] || '');
-    if (!fs.existsSync(filePath)) {
-      console.error(`ERROR: Plan file not found: ${args[1]}`);
-      process.exit(1);
+  try {
+    if (cmd === 'classify') {
+      console.log(JSON.stringify(classifyReply(args.slice(1).join(' '))));
+      return;
     }
-    const plan = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    const ok = canLaunchBrowser(plan);
-    console.log(ok ? `ALLOW: Plan v${plan.version} is approved.` : `BLOCK: Plan status is "${plan.status}". Wait for explicit user approval.`);
-    process.exit(ok ? 0 : 1);
-  }
 
-  console.error('Usage: node scripts/plan-state.js <classify <text> | can-launch <plan.json>>');
-  process.exit(2);
+    if (cmd === 'classify-notes') {
+      console.log(JSON.stringify(classifyNotesReply(args.slice(1).join(' '))));
+      return;
+    }
+
+    if (cmd === 'can-launch') {
+      const plan = readPlanFile(args[1]);
+      const ok = canLaunchBrowser(plan);
+      console.log(ok ? `ALLOW: Plan v${plan.version} is approved (Gate #1).` : `BLOCK: Plan status is "${plan.status}". Wait for Gate #1 approval before launching Playwright.`);
+      process.exit(ok ? 0 : 1);
+    }
+
+    if (cmd === 'can-write-code') {
+      const plan = readPlanFile(args[1]);
+      const ok = canWriteCode(plan);
+      console.log(ok ? `ALLOW: Test notes v${plan.notesVersion} approved (Gate #2).` : `BLOCK: Plan status is "${plan.status}". Wait for Gate #2 approval after Test Notes before writing code.`);
+      process.exit(ok ? 0 : 1);
+    }
+
+    console.error('Usage: node scripts/plan-state.js <classify <text> | classify-notes <text> | can-launch <plan.json> | can-write-code <plan.json>>');
+    process.exit(2);
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(1);
+  }
 }
 
 if (require.main === module) {
@@ -172,9 +306,13 @@ if (require.main === module) {
 
 module.exports = {
   classifyReply,
+  classifyNotesReply,
   diffSteps,
   formatDiffSummary,
   createPlan,
   applyUserReply,
+  recordNotesReady,
+  applyNotesReply,
   canLaunchBrowser,
+  canWriteCode,
 };
