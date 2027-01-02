@@ -170,6 +170,168 @@ function retireLesson(rootDir, site, matchText, options = {}) {
   return { ok: true, site: sanitizeSiteSlug(site), status: 'retired', removed, archivedEntry, activeCount: bullets.length };
 }
 
+function escapeTableCell(value) {
+  return String(value ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+}
+
+function splitTableRow(line) {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 1;
+    } else if (trimmed[i] === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += trimmed[i];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function addLocator(rootDir, site, entry = {}, options = {}) {
+  const element = escapeTableCell(entry.element);
+  const locator = escapeTableCell(entry.locator);
+  const notes = escapeTableCell(entry.notes || 'Stable');
+  if (!element || !locator) {
+    return { ok: false, error: 'Both --element and --locator are required.' };
+  }
+  const combined = `${element} ${locator} ${notes}`;
+  if (SECRET_IN_TEXT_RE.test(combined)) {
+    return { ok: false, error: 'Refusing to save locator: looks like it contains a secret or API key.' };
+  }
+
+  const date = todayIso(options.date || entry.date);
+  const { siteDir, site: slug } = initSite(rootDir, site);
+  const locatorsPath = path.join(siteDir, 'locators.md');
+  const raw = fs.readFileSync(locatorsPath, 'utf8').replace(/\r\n/g, '\n');
+  const lines = raw.split('\n');
+
+  const normElement = normalizeRuleText(element);
+  const rowText = `| ${element} | \`${locator.replace(/^`|`$/g, '')}\` | ${notes} |`;
+
+  let updatedIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('|') || /^\|\s*:?---/.test(line)) continue;
+    const cells = splitTableRow(line);
+    if (cells[0] && normalizeRuleText(cells[0]) === normElement && normalizeRuleText(cells[0]) !== 'element') {
+      updatedIdx = i;
+      break;
+    }
+  }
+
+  if (updatedIdx !== -1) {
+    lines[updatedIdx] = rowText;
+    fs.writeFileSync(locatorsPath, `${lines.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+    appendChangelog(siteDir, `[${date}] UPDATED LOCATOR: ${element} -> ${locator}`);
+    return { ok: true, site: slug, status: 'updated', row: rowText };
+  }
+
+  const trimmedContent = raw.trimEnd();
+  fs.writeFileSync(locatorsPath, `${trimmedContent}\n${rowText}\n`, 'utf8');
+  appendChangelog(siteDir, `[${date}] ADDED LOCATOR: ${element} -> ${locator}`);
+  return { ok: true, site: slug, status: 'added', row: rowText };
+}
+
+function addBug(rootDir, site, entry = {}, options = {}) {
+  const title = String(entry.title || '').trim().replace(/\s+/g, ' ');
+  const expected = String(entry.expected || '').trim().replace(/\s+/g, ' ');
+  const actual = String(entry.actual || '').trim().replace(/\s+/g, ' ');
+  const scenario = String(entry.scenario || 'N/A').trim();
+  const evidence = String(entry.evidence || 'none').trim();
+  const status = String(entry.status || 'OPEN').trim().toUpperCase();
+  if (!title || !expected || !actual) {
+    return { ok: false, error: 'Bug requires --title, --expected, and --actual.' };
+  }
+  const combined = `${title} ${expected} ${actual} ${scenario} ${evidence}`;
+  if (SECRET_IN_TEXT_RE.test(combined)) {
+    return { ok: false, error: 'Refusing to save bug: looks like it contains a secret or API key.' };
+  }
+
+  const date = todayIso(options.date || entry.date);
+  const { siteDir, site: slug } = initSite(rootDir, site);
+  const bugsPath = path.join(siteDir, 'bugs.md');
+  const raw = fs.readFileSync(bugsPath, 'utf8').replace(/\r\n/g, '\n');
+
+  const existingIds = raw.match(/\bBUG-(\d+)\b/g) || [];
+  const nextNum = existingIds.reduce((max, id) => Math.max(max, Number(id.replace('BUG-', '')) || 0), 0) + 1;
+  const bugId = String(entry.id || `BUG-${nextNum}`).trim().toUpperCase();
+
+  const normTitle = normalizeRuleText(title);
+  if (raw.includes(`### ${bugId}:`) || raw.split('\n').some((l) => l.startsWith('### ') && normalizeRuleText(l.replace(/^###\s*BUG-\d+:\s*/i, '')) === normTitle)) {
+    return { ok: true, site: slug, status: 'duplicate', id: bugId, title };
+  }
+
+  const block = [
+    `### ${bugId}: ${title}`,
+    `- **Status:** ${status}`,
+    `- **Date:** ${date}`,
+    `- **Scenario:** ${scenario}`,
+    `- **Expected:** ${expected}`,
+    `- **Actual:** ${actual}`,
+    `- **Evidence:** ${evidence}`,
+    '',
+  ].join('\n');
+
+  fs.writeFileSync(bugsPath, `${raw.trimEnd()}\n\n${block}`, 'utf8');
+  appendChangelog(siteDir, `[${date}] ADDED BUG ${bugId}: ${title}`);
+  return { ok: true, site: slug, status: 'added', id: bugId, title };
+}
+
+function resolveBug(rootDir, site, matchText, options = {}) {
+  const query = normalizeRuleText(matchText);
+  if (!query) {
+    return { ok: false, error: 'Match text (bug ID or title) cannot be empty.' };
+  }
+  const date = todayIso(options.date);
+  const resolution = String(options.resolution || 'fixed').trim();
+  if (SECRET_IN_TEXT_RE.test(resolution)) {
+    return { ok: false, error: 'Refusing to save resolution: looks like it contains a secret or API key.' };
+  }
+  const siteDir = getSiteDir(rootDir, site);
+  const bugsPath = path.join(siteDir, 'bugs.md');
+  if (!fs.existsSync(bugsPath)) {
+    return { ok: false, error: `Site memory not found for "${site}".` };
+  }
+
+  const lines = fs.readFileSync(bugsPath, 'utf8').replace(/\r\n/g, '\n').split('\n');
+  let headerIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].startsWith('### ') && normalizeRuleText(lines[i]).includes(query)) {
+      headerIdx = i;
+      break;
+    }
+  }
+  if (headerIdx === -1) {
+    return { ok: false, error: `No bug matching "${matchText}" in ${site}.` };
+  }
+
+  let statusUpdated = false;
+  let endIdx = lines.length;
+  for (let i = headerIdx + 1; i < lines.length; i += 1) {
+    if (lines[i].startsWith('### ')) {
+      endIdx = i;
+      break;
+    }
+    if (/^- \*\*Status:\*\*/.test(lines[i])) {
+      lines[i] = `- **Status:** RESOLVED (${date} — ${resolution})`;
+      statusUpdated = true;
+    }
+  }
+  if (!statusUpdated) {
+    lines.splice(endIdx, 0, `- **Status:** RESOLVED (${date} — ${resolution})`);
+  }
+
+  fs.writeFileSync(bugsPath, `${lines.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+  appendChangelog(siteDir, `[${date}] RESOLVED BUG: ${lines[headerIdx].replace(/^###\s*/, '')} (${resolution})`);
+  return { ok: true, site: sanitizeSiteSlug(site), status: 'resolved', header: lines[headerIdx].replace(/^###\s*/, '') };
+}
+
 function validateMemory(rootDir, options = {}) {
   const maxActive = Number.isInteger(options.maxActive) && options.maxActive > 0 ? options.maxActive : DEFAULT_MAX_ACTIVE;
   const issues = [];
@@ -206,12 +368,28 @@ function validateMemory(rootDir, options = {}) {
         issues.push({ scope: site, code: 'missing-file', message: `Missing memory/sites/${site}/archive/lessons-archive.md` });
       }
 
+      // Scan all active site markdown files for leaked secrets
+      for (const scanFile of ['site-profile.md', 'locators.md', 'bugs.md', 'lessons.md']) {
+        const scanPath = path.join(sDir, scanFile);
+        if (fs.existsSync(scanPath)) {
+          const content = fs.readFileSync(scanPath, 'utf8');
+          if (SECRET_IN_TEXT_RE.test(content)) {
+            issues.push({ scope: site, code: 'secret-detected', message: `Possible secret found in memory/sites/${site}/${scanFile}.` });
+          }
+        }
+      }
+
+      const locatorsPath = path.join(sDir, 'locators.md');
+      if (fs.existsSync(locatorsPath)) {
+        const locContent = fs.readFileSync(locatorsPath, 'utf8');
+        if (!/\|\s*Element\s*\|\s*Locator\s*\|\s*Notes\s*\|/i.test(locContent)) {
+          issues.push({ scope: site, code: 'invalid-locators-table', message: `${site}/locators.md is missing the "| Element | Locator | Notes |" table header.` });
+        }
+      }
+
       const lessonsPath = path.join(sDir, 'lessons.md');
       if (fs.existsSync(lessonsPath)) {
         const lContent = fs.readFileSync(lessonsPath, 'utf8');
-        if (SECRET_IN_TEXT_RE.test(lContent)) {
-          issues.push({ scope: site, code: 'secret-detected', message: `Possible secret found in memory/sites/${site}/lessons.md.` });
-        }
         const { bullets } = parseBulletLines(lContent);
         if (bullets.length > maxActive) {
           issues.push({ scope: site, code: 'max-active-exceeded', message: `${site}/lessons.md has ${bullets.length} rules (max ${maxActive}).` });
@@ -229,6 +407,11 @@ function validateMemory(rootDir, options = {}) {
   }
 
   return { ok: issues.length === 0, checkedSites, issues };
+}
+
+function getFlagValue(args, name, fallback = '') {
+  const idx = args.indexOf(name);
+  return idx !== -1 && idx + 1 < args.length ? args[idx + 1] : fallback;
 }
 
 function main() {
@@ -251,14 +434,47 @@ function main() {
         console.log(`Archived ${res.archived.length} oldest lesson(s) to archive/lessons-archive.md`);
       }
     } else if (cmd === 'retire-lesson') {
-      const reasonIdx = args.indexOf('--reason');
-      const reason = reasonIdx !== -1 ? args[reasonIdx + 1] : 'outdated';
+      const reason = getFlagValue(args, '--reason', 'outdated');
       const res = retireLesson(rootDir, args[1], args[2], { reason });
       if (!res.ok) {
         console.error(`ERROR: ${res.error}`);
         process.exit(1);
       }
       console.log(`RETIRED (${res.site}): ${res.removed}`);
+    } else if (cmd === 'add-locator') {
+      const res = addLocator(rootDir, args[1], {
+        element: getFlagValue(args, '--element'),
+        locator: getFlagValue(args, '--locator'),
+        notes: getFlagValue(args, '--notes', 'Stable'),
+      });
+      if (!res.ok) {
+        console.error(`ERROR: ${res.error}`);
+        process.exit(1);
+      }
+      console.log(`${res.status.toUpperCase()} LOCATOR (${res.site}): ${res.row}`);
+    } else if (cmd === 'add-bug') {
+      const res = addBug(rootDir, args[1], {
+        id: getFlagValue(args, '--id'),
+        title: getFlagValue(args, '--title'),
+        scenario: getFlagValue(args, '--scenario', 'N/A'),
+        expected: getFlagValue(args, '--expected'),
+        actual: getFlagValue(args, '--actual'),
+        evidence: getFlagValue(args, '--evidence', 'none'),
+      });
+      if (!res.ok) {
+        console.error(`ERROR: ${res.error}`);
+        process.exit(1);
+      }
+      console.log(`${res.status.toUpperCase()} BUG (${res.site}): ${res.id} - ${res.title}`);
+    } else if (cmd === 'resolve-bug') {
+      const res = resolveBug(rootDir, args[1], args[2], {
+        resolution: getFlagValue(args, '--resolution', 'fixed'),
+      });
+      if (!res.ok) {
+        console.error(`ERROR: ${res.error}`);
+        process.exit(1);
+      }
+      console.log(`RESOLVED BUG (${res.site}): ${res.header}`);
     } else if (cmd === 'validate') {
       const res = validateMemory(rootDir);
       if (res.ok) {
@@ -271,7 +487,7 @@ function main() {
         process.exit(1);
       }
     } else {
-      console.error('Usage: node scripts/memory-check.js <init|add-lesson|retire-lesson|validate> ...');
+      console.error('Usage: node scripts/memory-check.js <init|add-lesson|retire-lesson|add-locator|add-bug|resolve-bug|validate> ...');
       process.exit(2);
     }
   } catch (err) {
@@ -291,6 +507,9 @@ module.exports = {
   initSite,
   addLesson,
   retireLesson,
+  addLocator,
+  addBug,
+  resolveBug,
   validateMemory,
   parseBulletLines,
 };

@@ -23,29 +23,29 @@ Always follow the full procedure in [`skills/qa-feature/SKILL.md`](skills/qa-fea
 
 ## The 9 Mandatory Guardrails
 
-1. **Two-Gate Human Confirmation** — Use `node scripts/plan-state.js` to enforce BOTH gates:
+1. **Two-Gate Human Confirmation** — Use `node scripts/plan-state.js` (`init`, `reply`, `notes-ready`, `notes-reply`, `status`, `can-launch`, `can-write-code`) with `.qa-state/plan.json` to enforce BOTH gates, and wire `scripts/qa-hook.js` (`templates/hooks/claude-settings.json`) for tool-level blocking:
    - Gate #1 (`can-launch`): `awaiting_confirmation -> approved` before opening Playwright.
    - Gate #2 (`can-write-code`): `notes_ready -> notes_approved` before writing `.spec` / POM files.
-2. **Bug-Safe Healer** — When a generated test fails, fix **ONLY locators or waits**. NEVER add `test.skip`, `test.fixme`, `test.only`, delete `expect(...)` calls, or weaken/rewrite expected values to make a broken feature look green. If actual behavior disagrees with the approved plan, **STOP, capture evidence, and log it in `bugs.md`**. Validate repairs with `node scripts/check-diff.js`.
-3. **Seed Auth & Placeholder Secrets** — Never ask for or echo real passwords in chat or memory. Reference credentials through `process.env.*` and use placeholders (`{{TEST_EMAIL}}`, `{{TEST_PASSWORD}}`) during planning.
+2. **Bug-Safe Healer** — When a generated test fails, fix **ONLY locators or waits**. NEVER add `test.skip`, `test.fixme`, `test.only`, `test.slow`, `{ force: true }`, empty `catch {}`, `try/catch` around `expect()`, conditional `if (...) { expect(...) }`, or weaken/rewrite expected values to make a broken feature look green. If actual behavior disagrees with the approved plan, **STOP, capture evidence, and log it in `bugs.md`**. Validate repairs with `node scripts/check-diff.js`.
+3. **Seed Auth & Placeholder Secrets** — Never ask for or echo real passwords in chat or memory. Reference credentials through `process.env.*`, use placeholders (`{{TEST_EMAIL}}`, `{{TEST_PASSWORD}}`) during planning, and reuse `templates/auth.setup.js` (`storageState`) + `templates/cleanup-helper.js` for authenticated apps.
 4. **Token-Efficient Browser Inspection** — Use ARIA/accessibility snapshots (`@playwright/cli` or `@playwright/mcp`) instead of sending screenshots on every step.
 5. **Acceptance-Criteria Traceability** — Every approved scenario must appear in `test-notes/<site>/<feature>.md` with explicit status (`PASS`, `FAIL`, `BUG`, `NOT TESTED`).
-6. **Console & Network Error Capture** — Attach console error and `response.status() >= 400` listeners during exploration and log failures in test notes.
+6. **Console & Network Error Capture** — Use `templates/qa-fixtures.js` (or equivalent repo fixture) to automatically capture console errors, `pageerror`, and `response.status() >= 400` responses during runs and attach evidence.
 7. **Repo-Aware & Locator Priority** — Match target repo conventions. Always prefer:
    1. `page.getByRole(...)`
    2. `page.getByLabel(...)`
    3. `page.getByPlaceholder(...)`
    4. `page.getByTestId(...)`
    Avoid fragile XPath and brittle CSS chains (`> div > span`, `:nth-child(...)`). Never use `page.waitForTimeout(...)`; use web-first assertions (`await expect(...).toBeVisible()`).
-8. **Pre-Commit Guardrail Check** — Before returning the final test script, run `node scripts/check-spec.js <file>` and fix any reported violations. Every test must be isolated (unique fake data such as `[AUTO-TEST]-<timestamp>`), repeatable, and free of hardcoded secrets or URLs.
+8. **Pre-Commit Guardrail & Flake Check** — Before returning the final test script, run `node scripts/check-spec.js <file>` and `node scripts/check-flake.js --repeats 3 <spec>` (zero retries). Every test must be isolated (unique fake data such as `[AUTO-TEST]-<timestamp>`), repeatable, cleaned up via teardown, and free of hardcoded secrets or URLs.
 9. **Production Write Protection** — Validate target URLs with `node scripts/env-guard.js --url <url> --env <env> --mode <read|write>`. Block signup, form submit, delete, or mutating actions on `prod`/`production` unless the user explicitly overrides.
 
 ## Self-Learning Memory Rules
 
 - Active universal rules: `memory/global-lessons.md`
 - Active site rules: `memory/sites/<site>/lessons.md` (max **40** active rules per site)
-- Verified locators: `memory/sites/<site>/locators.md`
-- Confirmed bugs: `memory/sites/<site>/bugs.md`
+- Verified locators: `memory/sites/<site>/locators.md` (`add-locator`)
+- Confirmed bugs: `memory/sites/<site>/bugs.md` (`add-bug`, `resolve-bug`)
 - History log: `memory/sites/<site>/changelog.md`
 - Retired/outdated rules: `memory/sites/<site>/archive/lessons-archive.md` (preserved for history; **NOT** loaded on normal runs)
 - Validate and maintain memory with `node scripts/memory-check.js`. Never store secrets, cookies, tokens, or real passwords in any memory file.

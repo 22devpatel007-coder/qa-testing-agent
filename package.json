@@ -11,6 +11,8 @@
     "guard:spec": "node scripts/check-spec.js",
     "guard:env": "node scripts/env-guard.js",
     "guard:diff": "node scripts/check-diff.js",
+    "guard:hook": "node scripts/qa-hook.js",
+    "guard:flake": "node scripts/check-flake.js",
     "plan": "node scripts/plan-state.js",
     "memory": "node scripts/memory-check.js"
   },

@@ -168,3 +168,110 @@ test('Unit 4 (edge): createPlan rejects missing feature or empty steps', () => {
   assert.throws(() => createPlan({ feature: '', steps: ['Step 1'] }));
   assert.throws(() => createPlan({ feature: 'Search', steps: ['   '] }));
 });
+
+test('Unit 4 (positive): plan-state CLI persists full Gate #1 and Gate #2 lifecycle', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const script = path.resolve(__dirname, '../../scripts/plan-state.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-plan-cli-'));
+  const planFile = path.join(dir, 'plan.json');
+
+  const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+
+  try {
+    assert.equal(run(['init', '--file', planFile, '--feature', 'Checkout', '--site', 'shop', '--env', 'dev', '--step', 'S1: valid order']).status, 0);
+    assert.equal(run(['can-launch', planFile]).status, 1);
+    assert.equal(run(['can-write-code', planFile]).status, 1);
+
+    // Ambiguous reply stays awaiting_confirmation
+    assert.equal(run(['reply', planFile, '--text', 'yes, but add promo code']).status, 0);
+    assert.equal(run(['can-launch', planFile]).status, 1);
+
+    // Revise with updated steps -> v2, still awaiting_confirmation
+    assert.equal(run(['reply', planFile, '--text', 'add promo', '--step', 'S1: valid order', '--step', 'S2: invalid promo']).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(planFile, 'utf8')).version, 2);
+
+    // Gate #1 approve
+    assert.equal(run(['reply', planFile, '--text', 'test']).status, 0);
+    assert.equal(run(['can-launch', planFile]).status, 0);
+    assert.equal(run(['can-write-code', planFile]).status, 1);
+
+    // Notes ready -> Gate #2 pending
+    assert.equal(run(['notes-ready', planFile, '--notes', 'test-notes/shop/checkout.md']).status, 0);
+    assert.equal(run(['can-write-code', planFile]).status, 1);
+
+    // Gate #2 approve -> unlocks code writes
+    assert.equal(run(['notes-reply', planFile, '--text', 'write']).status, 0);
+    assert.equal(run(['can-write-code', planFile]).status, 0);
+
+    const statusRes = run(['status', planFile, '--json']);
+    assert.equal(statusRes.status, 0);
+    const parsed = JSON.parse(statusRes.stdout);
+    assert.equal(parsed.status, 'notes_approved');
+    assert.equal(parsed.canWriteCode, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Unit 4 (negative): checkHealerEdit catches multi-line chains, try/catch, conditional expect, truthy downgrades, force, slow, setTimeout, and expect.configure', () => {
+  const before = `
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(
+      page.getByRole('status')
+    ).toHaveText('Saved');
+    await expect(page.getByRole('heading')).toBeVisible();
+  `;
+
+  const tryCatch = `
+    await page.getByRole('button', { name: 'Save' }).click();
+    try {
+      await expect(page.getByRole('status')).toHaveText('Saved');
+    } catch (e) {}
+    await expect(page.getByRole('heading')).toBeVisible();
+  `;
+  const tcRules = new Set(checkHealerEdit(before, tryCatch).issues.map((i) => i.rule));
+  assert.ok(tcRules.has('added-try-catch-swallow'));
+  assert.ok(tcRules.has('added-empty-catch'));
+
+  const conditional = `
+    await page.getByRole('button', { name: 'Save' }).click();
+    if (await page.getByRole('status').isVisible()) {
+      await expect(page.getByRole('status')).toHaveText('Saved');
+    }
+    await expect(page.getByRole('heading')).toBeVisible();
+  `;
+  assert.ok(checkHealerEdit(before, conditional).issues.some((i) => i.rule === 'added-conditional-expect'));
+
+  const truthy = `
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status')).toBeTruthy();
+    await expect(page.getByRole('heading')).toBeVisible();
+  `;
+  assert.ok(checkHealerEdit(before, truthy).issues.some((i) => i.rule === 'weakened-assertion-matcher'));
+
+  const multiLineChanged = `
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(
+      page.getByRole('status')
+    ).toHaveText('Error occurred');
+    await expect(page.getByRole('heading')).toBeVisible();
+  `;
+  assert.ok(checkHealerEdit(before, multiLineChanged).issues.some((i) => i.rule === 'changed-expected-value'));
+
+  const sneak = `
+    test.slow();
+    test.setTimeout(90000);
+    const softExpect = expect.configure({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Save' }).click({ force: true });
+    await expect(page.getByRole('status')).toHaveText('Saved');
+    await expect(page.getByRole('heading')).toBeVisible();
+  `;
+  const sneakRules = new Set(checkHealerEdit(before, sneak).issues.map((i) => i.rule));
+  assert.ok(sneakRules.has('added-test-slow'));
+  assert.ok(sneakRules.has('added-set-timeout'));
+  assert.ok(sneakRules.has('added-expect-configure'));
+  assert.ok(sneakRules.has('added-force-action'));
+});

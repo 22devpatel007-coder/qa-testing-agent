@@ -89,3 +89,71 @@ test('Unit 3 (edge): deduplicates normalized lessons and auto-archives oldest wh
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Unit 3 (positive): addLocator, addBug, and resolveBug manage locators.md and bugs.md with changelog', () => {
+  const { addLocator, addBug, resolveBug } = require('../../scripts/memory-check');
+  const root = makeTempRoot();
+  try {
+    const loc1 = addLocator(root, 'demo-shop', {
+      element: 'Save button',
+      locator: "page.getByRole('button', { name: 'Save' })",
+      notes: 'Primary CTA',
+    }, { date: '2027-01-01' });
+    assert.equal(loc1.ok, true);
+    assert.equal(loc1.status, 'added');
+
+    const locUpdate = addLocator(root, 'demo-shop', {
+      element: 'Save button',
+      locator: "page.getByRole('button', { name: 'Save changes' })",
+      notes: 'Renamed in v2',
+    }, { date: '2027-01-02' });
+    assert.equal(locUpdate.status, 'updated');
+
+    const locContent = fs.readFileSync(path.join(root, 'memory', 'sites', 'demo-shop', 'locators.md'), 'utf8');
+    assert.ok(locContent.includes('Save changes'));
+    assert.ok(!locContent.includes('Primary CTA'));
+
+    const bug1 = addBug(root, 'demo-shop', {
+      title: 'Save button hangs on empty input',
+      scenario: 'S3',
+      expected: 'Validation error displayed',
+      actual: 'Spinner stays visible forever',
+      evidence: 'screenshots/bug-s3.png',
+    }, { date: '2027-01-01' });
+    assert.equal(bug1.ok, true);
+    assert.equal(bug1.id, 'BUG-1');
+
+    const bugDup = addBug(root, 'demo-shop', {
+      title: 'save button hangs on empty input',
+      expected: 'Validation error displayed',
+      actual: 'Spinner stays visible forever',
+    });
+    assert.equal(bugDup.status, 'duplicate');
+
+    const resolved = resolveBug(root, 'demo-shop', 'BUG-1', { date: '2027-01-05', resolution: 'Fixed in v2.1' });
+    assert.equal(resolved.ok, true);
+
+    const bugsContent = fs.readFileSync(path.join(root, 'memory', 'sites', 'demo-shop', 'bugs.md'), 'utf8');
+    assert.ok(bugsContent.includes('RESOLVED (2027-01-05'));
+    assert.equal(validateMemory(root).ok, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Unit 3 (negative): blocks secrets in locators/bugs and flags broken locators table header', () => {
+  const { addLocator, addBug } = require('../../scripts/memory-check');
+  const root = makeTempRoot();
+  try {
+    assert.equal(addLocator(root, 'demo-shop', { element: 'Token', locator: 'api_key=nvapi-1234567890abcdef' }).ok, false);
+    assert.equal(addBug(root, 'demo-shop', { title: 'Leak', expected: 'ok', actual: 'password=RealPassword123' }).ok, false);
+
+    initSite(root, 'demo-shop');
+    fs.writeFileSync(path.join(root, 'memory', 'sites', 'demo-shop', 'locators.md'), '# Locators\nNo table here\n', 'utf8');
+    const validation = validateMemory(root);
+    assert.equal(validation.ok, false);
+    assert.ok(validation.issues.some((i) => i.code === 'invalid-locators-table'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
