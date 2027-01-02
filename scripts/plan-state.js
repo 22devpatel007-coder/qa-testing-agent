@@ -255,6 +255,15 @@ function canWriteCode(plan) {
   return Boolean(plan && plan.status === 'notes_approved' && plan.notesPath);
 }
 
+function writePlanFile(argPath, plan) {
+  const filePath = path.resolve(argPath || '');
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+  return filePath;
+}
+
 function readPlanFile(argPath) {
   const filePath = path.resolve(argPath || '');
   if (!fs.existsSync(filePath)) {
@@ -263,9 +272,50 @@ function readPlanFile(argPath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+function parseFlags(args) {
+  const positional = [];
+  const flags = { steps: [] };
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === '--step') {
+      flags.steps.push(args[++i] || '');
+    } else if (token === '--steps-json') {
+      const parsed = JSON.parse(args[++i] || '[]');
+      if (!Array.isArray(parsed)) throw new Error('--steps-json must be a JSON array.');
+      flags.steps = parsed;
+    } else if (token === '--file') {
+      flags.file = args[++i] || '';
+    } else if (token === '--feature') {
+      flags.feature = args[++i] || '';
+    } else if (token === '--site') {
+      flags.site = args[++i] || '';
+    } else if (token === '--env') {
+      flags.env = args[++i] || '';
+    } else if (token === '--text') {
+      flags.text = args[++i] || '';
+    } else if (token === '--notes') {
+      flags.notes = args[++i] || '';
+    } else if (token === '--json') {
+      flags.json = true;
+    } else {
+      positional.push(token);
+    }
+  }
+  return { positional, flags };
+}
+
+function printResult(payload, isJson, summary) {
+  if (isJson) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log(summary);
+  }
+}
+
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
+  const { positional, flags } = parseFlags(args.slice(1));
 
   try {
     if (cmd === 'classify') {
@@ -275,6 +325,90 @@ function main() {
 
     if (cmd === 'classify-notes') {
       console.log(JSON.stringify(classifyNotesReply(args.slice(1).join(' '))));
+      return;
+    }
+
+    if (cmd === 'init') {
+      const targetFile = flags.file || positional[0];
+      if (!targetFile) {
+        throw new Error('Plan file path required (--file <plan.json>).');
+      }
+      const plan = createPlan({
+        feature: flags.feature,
+        site: flags.site,
+        env: flags.env,
+        steps: flags.steps,
+      });
+      writePlanFile(targetFile, plan);
+      printResult({ ok: true, file: targetFile, plan }, flags.json, `CREATED: ${targetFile} (status: ${plan.status}, v${plan.version}, ${plan.steps.length} step(s))`);
+      return;
+    }
+
+    if (cmd === 'reply') {
+      const targetFile = positional[0] || flags.file;
+      if (!targetFile) {
+        throw new Error('Plan file path required.');
+      }
+      const plan = readPlanFile(targetFile);
+      const replyText = flags.text !== undefined ? flags.text : positional.slice(1).join(' ');
+      const newSteps = flags.steps.length > 0 ? flags.steps : null;
+      const result = applyUserReply(plan, replyText, newSteps);
+      if (result.ok && result.plan) {
+        writePlanFile(targetFile, result.plan);
+      }
+      printResult(result, flags.json, `${result.ok ? 'OK' : 'BLOCK'} [${result.action}]: ${result.message}`);
+      process.exit(result.ok ? 0 : 1);
+    }
+
+    if (cmd === 'notes-ready') {
+      const targetFile = positional[0] || flags.file;
+      if (!targetFile) {
+        throw new Error('Plan file path required.');
+      }
+      const plan = readPlanFile(targetFile);
+      const notesPath = flags.notes || positional[1] || '';
+      const result = recordNotesReady(plan, notesPath);
+      if (result.ok && result.plan) {
+        writePlanFile(targetFile, result.plan);
+      }
+      printResult(result, flags.json, `${result.ok ? 'OK' : 'BLOCK'} [${result.action}]: ${result.message}`);
+      process.exit(result.ok ? 0 : 1);
+    }
+
+    if (cmd === 'notes-reply') {
+      const targetFile = positional[0] || flags.file;
+      if (!targetFile) {
+        throw new Error('Plan file path required.');
+      }
+      const plan = readPlanFile(targetFile);
+      const replyText = flags.text !== undefined ? flags.text : positional.slice(1).join(' ');
+      const result = applyNotesReply(plan, replyText);
+      if (result.ok && result.plan) {
+        writePlanFile(targetFile, result.plan);
+      }
+      printResult(result, flags.json, `${result.ok ? 'OK' : 'BLOCK'} [${result.action}]: ${result.message}`);
+      process.exit(result.ok ? 0 : 1);
+    }
+
+    if (cmd === 'status') {
+      const targetFile = positional[0] || flags.file;
+      const plan = readPlanFile(targetFile);
+      const summary = {
+        feature: plan.feature,
+        site: plan.site,
+        env: plan.env,
+        status: plan.status,
+        version: plan.version,
+        notesVersion: plan.notesVersion || 0,
+        notesPath: plan.notesPath || null,
+        canLaunch: canLaunchBrowser(plan),
+        canWriteCode: canWriteCode(plan),
+      };
+      printResult(
+        summary,
+        flags.json,
+        `STATUS: ${summary.status} | plan v${summary.version} | notes v${summary.notesVersion} | canLaunch=${summary.canLaunch} | canWriteCode=${summary.canWriteCode}`
+      );
       return;
     }
 
@@ -292,7 +426,9 @@ function main() {
       process.exit(ok ? 0 : 1);
     }
 
-    console.error('Usage: node scripts/plan-state.js <classify <text> | classify-notes <text> | can-launch <plan.json> | can-write-code <plan.json>>');
+    console.error(
+      'Usage: node scripts/plan-state.js <init|reply|notes-ready|notes-reply|status|classify|classify-notes|can-launch|can-write-code> ...'
+    );
     process.exit(2);
   } catch (err) {
     console.error(`ERROR: ${err.message}`);
@@ -315,4 +451,6 @@ module.exports = {
   applyNotesReply,
   canLaunchBrowser,
   canWriteCode,
+  readPlanFile,
+  writePlanFile,
 };

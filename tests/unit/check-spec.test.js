@@ -109,3 +109,23 @@ test('Unit 1 (edge): ignores rules mentioned only in comments and supports CRLF 
   const res = checkSpecContent(edge, 'tests/edge.spec.ts');
   assert.equal(res.ok, true);
 });
+
+test('Unit 1 (negative): catches test.slow, force click, empty catch, and swallowed expect', () => {
+  const bad = `
+    const { test, expect } = require('@playwright/test');
+    test('sneaky', async ({ page }) => {
+      test.slow();
+      await page.getByRole('button', { name: 'Save' }).click({ force: true });
+      try {
+        await expect(page.getByRole('status')).toHaveText('Saved');
+      } catch (err) {}
+    });
+  `;
+  const res = checkSpecContent(bad, 'tests/sneaky.spec.js');
+  assert.equal(res.ok, false);
+  const rules = new Set(res.violations.map((v) => v.rule));
+  assert.ok(rules.has('no-test-slow'));
+  assert.ok(rules.has('no-force-action'));
+  assert.ok(rules.has('no-empty-catch'));
+  assert.ok(rules.has('no-swallowed-expect'));
+});

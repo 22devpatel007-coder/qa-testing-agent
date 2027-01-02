@@ -12,10 +12,14 @@ const WAIT_FOR_TIMEOUT_RE = /\bwaitForTimeout\s*\(/;
 const TEST_ONLY_RE = /\b(?:test|describe)\.only\s*\(/;
 const TEST_SKIP_RE = /\b(?:test|describe)\.skip\s*\(/;
 const TEST_FIXME_RE = /\b(?:test|describe)\.fixme\s*\(/;
+const TEST_SLOW_RE = /\btest\.slow\s*\(/;
+const FORCE_ACTION_RE = /\{\s*[^}]*\bforce\s*:\s*true\b[^}]*\}/;
 const XPATH_RE = /\b(?:locator|page\.\$)\s*\(\s*(['"`])(?:xpath=|\/\/)/i;
 const BRITTLE_CSS_RE = /\blocator\s*\(\s*(['"`])[^'"`]*(?:>\s*[a-z]+\s*>\s*[a-z]+|:nth-child\()[^'"`]*\1/i;
 const EXPECT_RE = /\bexpect(?:\.soft)?\s*\(/;
 const EMPTY_TEST_RE = /\btest\s*\(\s*(['"`])[^'"`]+\1\s*,\s*async\s*\([^)]*\)\s*=>\s*\{\s*\}\s*\)/;
+const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/;
+const SWALLOWED_EXPECT_RE = /\btry\s*\{[\s\S]*?\bexpect(?:\.soft)?\s*\([\s\S]*?\}\s*catch\b/;
 const ALLOW_COMMENT_RE = /\/\/\s*qa-allow:\s*([a-z0-9-]+)\s*(?:-\s*.+)?$/i;
 
 function isSpecFile(filePath) {
@@ -118,6 +122,12 @@ function checkSpecContent(content, filePath = 'unknown.spec.js', options = {}) {
     if (TEST_FIXME_RE.test(code)) {
       addViolation('no-test-fixme', 'error', 'Do not leave test.fixme() / describe.fixme() in generated tests.');
     }
+    if (TEST_SLOW_RE.test(code)) {
+      addViolation('no-test-slow', 'error', 'Avoid test.slow(); investigate slow or broken behavior instead.');
+    }
+    if (FORCE_ACTION_RE.test(code)) {
+      addViolation('no-force-action', 'error', 'Avoid { force: true }; fix the locator or wait for actionability instead.');
+    }
     if (XPATH_RE.test(code)) {
       addViolation('no-xpath', 'error', 'Avoid XPath locators; prefer getByRole, getByLabel, getByPlaceholder, or getByTestId.');
     }
@@ -150,6 +160,24 @@ function checkSpecContent(content, filePath = 'unknown.spec.js', options = {}) {
       severity: 'error',
       line: 1,
       message: 'Empty test body detected.',
+    });
+  }
+
+  if (EMPTY_CATCH_RE.test(codeWithoutComments)) {
+    violations.push({
+      rule: 'no-empty-catch',
+      severity: 'error',
+      line: 1,
+      message: 'Empty catch {} block detected; never silently swallow errors.',
+    });
+  }
+
+  if (specMode && SWALLOWED_EXPECT_RE.test(codeWithoutComments)) {
+    violations.push({
+      rule: 'no-swallowed-expect',
+      severity: 'error',
+      line: 1,
+      message: 'expect() wrapped in try/catch detected; let failed assertions fail the test.',
     });
   }
 

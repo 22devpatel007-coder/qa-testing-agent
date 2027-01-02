@@ -6,6 +6,8 @@ blob-report/
 .env
 .env.local
 .env.*.local
+.qa-state/
+.auth/
 screenshots/
 *.log
 .DS_Store

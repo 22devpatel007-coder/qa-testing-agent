@@ -64,7 +64,12 @@ qa-testing-agent/
 ├── templates/
 │   ├── test-plan.md
 │   ├── test-notes.md
-│   └── site-profile.md
+│   ├── site-profile.md
+│   ├── auth.setup.js                 # Multi-role storageState auth template
+│   ├── cleanup-helper.js             # Unique [AUTO-TEST] tag + LIFO teardown registry
+│   ├── qa-fixtures.js                # Shared console/pageerror/>=400 HTTP + cleanup fixture
+│   └── hooks/
+│       └── claude-settings.json      # Drop-in PreToolUse/PostToolUse hook config
 ├── memory/
 │   ├── global-lessons.md            # Active tips for ALL websites
 │   └── sites/<site>/                # Auto-created per website
@@ -78,10 +83,12 @@ qa-testing-agent/
 ├── scripts/
 │   ├── check-spec.js                # Unit 1: Static spec & POM guardrail
 │   ├── env-guard.js                 # Unit 2: Prod write blocker & secret masker
-│   ├── memory-check.js              # Unit 3: Self-learning memory & archive manager
-│   ├── plan-state.js                # Unit 4a: Strict confirmation loop state machine
-│   └── check-diff.js                # Unit 4b: Bug-safe healer diff validator
-├── tests/unit/                      # 4 unit test suites (node:test, zero deps)
+│   ├── memory-check.js              # Unit 3: Memory manager (lessons, locators, bugs, archive)
+│   ├── plan-state.js                # Unit 4a: Confirmation loop state machine & CLI
+│   ├── check-diff.js                # Unit 4b: Bug-safe healer diff validator
+│   ├── qa-hook.js                   # Tool-level PreToolUse/PostToolUse enforcement hook
+│   └── check-flake.js               # Flakiness check (--repeat-each=3 --retries=0)
+├── tests/unit/                      # Unit test suites (node:test, zero deps)
 ├── test-notes/todomvc/              # Real-website proof notes
 └── examples/todomvc-proof/          # Runnable real-website proof (POM + spec)
 ```
@@ -98,28 +105,36 @@ qa-testing-agent/
 ## Quick Setup (Any AI Coding Agent)
 
 1. Copy `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `skills/`, `templates/`, `memory/`, and `scripts/` into any Playwright repo (or keep this repo open as your QA workspace).
-2. Connect Playwright to your coding agent:
+2. *(Optional hard enforcement)* Copy `templates/hooks/claude-settings.json` to `.claude/settings.json` in your target repo to enforce Gate #1, Gate #2, CI/CD scope, `env-guard`, `check-spec`, and `check-diff` automatically on tool calls.
+3. Connect Playwright to your coding agent:
    - **Token-efficient CLI (recommended for free/limited plans):** `npm install -g @playwright/cli@latest`
    - **MCP server (Copilot / Claude Code / Codex / OpenCode):** `@playwright/mcp@latest`
    - **Optional built-in Playwright Test Agents:** `npx playwright init-agents --loop=vscode` (or `claude` / `codex` / `opencode`).
-3. Give your agent a plain-English feature prompt — it will draft the plan and wait in the **Confirmation Loop** until you reply `test`.
+4. Give your agent a plain-English feature prompt — it will draft the plan and wait in the **Confirmation Loop** until you reply `test`.
 
 ---
 
 ## Running the Unit Tests & Guardrails
 
 ```bash
-# Run all 4 unit test suites (zero external dependencies)
+# Run all unit test suites (zero external dependencies)
 npm run test:unit
 
 # Individual guardrails
 node scripts/check-spec.js <path-to-spec-or-pom>
 node scripts/env-guard.js --url https://dev.example.com --env dev --mode write
 node scripts/check-diff.js --before old.spec.js --after new.spec.js
-node scripts/plan-state.js classify "yes, but remove step 2"
-node scripts/plan-state.js classify-notes "write"
-node scripts/plan-state.js can-launch plan.json
-node scripts/plan-state.js can-write-code plan.json
+node scripts/check-flake.js --repeats 3 <path-to-spec>
+node scripts/qa-hook.js pre-tool --plan .qa-state/plan.json
+
+# Plan state machine CLI (Gate #1 + Gate #2)
+node scripts/plan-state.js init --file .qa-state/plan.json --feature "Login" --site app --step "S1: valid login"
+node scripts/plan-state.js reply .qa-state/plan.json --text "test"
+node scripts/plan-state.js notes-ready .qa-state/plan.json --notes test-notes/app/login.md
+node scripts/plan-state.js notes-reply .qa-state/plan.json --text "write"
+node scripts/plan-state.js status .qa-state/plan.json
+node scripts/plan-state.js can-launch .qa-state/plan.json
+node scripts/plan-state.js can-write-code .qa-state/plan.json
 node scripts/memory-check.js validate
 ```
 
@@ -129,6 +144,9 @@ node scripts/memory-check.js validate
 node scripts/memory-check.js init <site-slug>
 node scripts/memory-check.js add-lesson <site-slug> "Wait for toast hidden before logout."
 node scripts/memory-check.js retire-lesson <site-slug> "toast hidden" --reason "Toast removed in v2"
+node scripts/memory-check.js add-locator <site-slug> --element "Submit button" --locator "page.getByRole('button', { name: 'Save' })" --notes "Stable"
+node scripts/memory-check.js add-bug <site-slug> --title "Save hangs on empty name" --scenario S3 --expected "Validation error" --actual "Spinner forever"
+node scripts/memory-check.js resolve-bug <site-slug> BUG-1 --resolution "Fixed in v2.1"
 node scripts/memory-check.js validate
 ```
 
